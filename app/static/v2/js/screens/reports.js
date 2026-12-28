@@ -6,7 +6,7 @@ import { money, usedCurrencies, ymd, parseYmd, today, addDays, daysBetween, fmt,
 import { loadReport, search } from "../data.js";
 import { state, update, openSheet, useStore } from "../store.js";
 import { Seg, Chips, Empty } from "../ui.js";
-import { OperationList } from "./category.js";
+import { OpsSection } from "./category.js";
 import { PeriodBar } from "./swipe.js";
 
 // The period on screen survives leaving the tab.
@@ -218,8 +218,7 @@ function Search({ period, onOpen }) {
     ${error ? html`<${Empty}>${error}<//>`
       : found && !found.transactions.length ? html`<${Empty}>${t("reports.nothing")}<//>`
       : found && html`
-        <div class="section-title">${t("cat.operations", { n: found.transactions.length })}</div>
-        <${OperationList} ops=${found.transactions} showCategory onOpen=${onOpen} />
+        <${OpsSection} ops=${found.transactions} showCategory onOpen=${onOpen} />
         ${found.more && html`<div class="muted small">${t("reports.more")}</div>`}`}
   </div>`;
 }
@@ -289,8 +288,7 @@ export function Reports() {
           <${Bars} p=${p} report=${report} currency=${currency} from=${from} to=${to} />
           <${Categories} report=${report} currency=${currency} />
         </div>`}
-        <div class="section-title">${t("cat.operations", { n: report.transactions.length })}</div>
-        <${OperationList} ops=${report.transactions} showCategory onOpen=${openOp} />`}
+        <${OpsSection} ops=${report.transactions} showCategory onOpen=${openOp} />`}
     </div>
   </div>`;
 }

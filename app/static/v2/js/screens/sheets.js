@@ -63,18 +63,24 @@ function QuickAdd() {
 
 /** One operation: change or delete it. `back` is the sheet it was opened from, shown again after. */
 function EditOperation({ op, categoryId, back }) {
-  const details = useStore().details[categoryId];
+  const s = useStore();
+  // The category the operation is in on screen: another one is picked when it is moved.
+  const [catId, setCatId] = useState(categoryId);
+  const details = s.details[catId];
   // Opened from an account or a report, the category's subcategories may not be loaded yet.
-  useEffect(() => { if (!details && categoryId) data.loadDetails(categoryId).catch(() => {}); }, [categoryId]);
+  useEffect(() => { if (!details && catId) data.loadDetails(catId).catch(() => {}); }, [catId]);
   const done = () => (back ? openSheet(back.kind, back.props) : closeSheet());
   const interest = op.source === "interest" || op.source === "interest_fixed";
+  // Only a plain expense or income moves to another category: transfers and interest stay.
+  const movable = (op.type === "expense" || op.type === "income") && !op.source;
   const subs = details?.subcategories || [];
   const isInitial = op.type === "savings" && String(op.note || "").startsWith(INITIAL_NOTE);
   const [amount, setAmount] = useState(String(op.amount).replace(".", ","));
   const [currency, setCurrency] = useState(op.currency);
   const [note, setNote] = useState(isInitial ? "" : op.note || "");
   const [date, setDate] = useState(op.transaction_date);
-  const currentSub = subs.find(x => x.name === op.subcategory_name)?.id ?? null;
+  // The operation's own subcategory is known only while its category hasn't changed.
+  const currentSub = catId === categoryId ? (subs.find(x => x.name === op.subcategory_name)?.id ?? null) : null;
   const [picked, setSub] = useState(undefined);
   // Until one is picked, the operation's own (known once the category's details are loaded).
   const sub = picked === undefined ? currentSub : picked;
@@ -97,7 +103,8 @@ function EditOperation({ op, categoryId, back }) {
     if (!(value > 0)) return tell(t("form.enterAmount"));
     const patch = { amount: value, currency, transaction_date: date };
     if (!isInitial) patch.note = note.trim();
-    if (picked !== undefined && sub !== currentSub) patch.category_id = sub ?? categoryId;
+    if (movable && catId !== categoryId) patch.category_id = sub ?? catId;
+    else if (picked !== undefined && sub !== currentSub) patch.category_id = sub ?? categoryId;
     if (onAccount && account != null && account !== op.account_id) patch.account_id = account;
     if (await attempt(() => data.updateOperation(op.id, patch), t("op.saved"))) {
       done();
@@ -115,6 +122,8 @@ function EditOperation({ op, categoryId, back }) {
     <div class="form">
       <${MoneyField} value=${amount} onInput=${setAmount} currency=${currency} onCurrency=${pickCurrency} onEnter=${save} />
       ${onAccount && html`<${AccountPicker} accounts=${accounts} value=${account} onChange=${pickAccount} />`}
+      ${movable && html`<${ListSelect} label=${t("form.category")} value=${catId} onChange=${id => { setCatId(id); setSub(null); }}
+        items=${(s.home?.categories || []).filter(c => c.type === op.type).map(c => ({ value: c.id, label: `${c.emoji} ${c.name}` }))} />`}
       ${subs.length > 0 && !isInitial && html`<${Chips} items=${subs.map(x => [x.id, x.name])} value=${sub} onChange=${setSub} />`}
       ${!isInitial && html`<input class="field" placeholder=${t("form.note")} value=${note} onInput=${e => setNote(e.currentTarget.value)} maxlength="200" />`}
       <${DateField} value=${date} onChange=${setDate} />
@@ -520,7 +529,77 @@ function MyCurrencies() {
   <//>`;
 }
 
-const SHEETS = { myCurrencies: MyCurrencies, budgetRates: BudgetRates, quickAdd: QuickAdd, editOperation: EditOperation, categoryEditor: CategoryEditor, users: Users, sessions: Sessions, donate: Donate, password: PasswordSheet, ...TOOL_SHEETS, ...ACCOUNT_SHEETS };
+/** Picks a category of the same type; with `allowSub` a root with subcategories shows them next. */
+function PickCategory({ type, value, allowSub, onPick }) {
+  const s = useStore();
+  const [root, setRoot] = useState(null);
+  const cats = (s.home?.categories || []).filter(c => c.type === type);
+  const rootCat = cats.find(c => c.id === root);
+  const subs = root ? s.details[root]?.subcategories || [] : [];
+  useEffect(() => {
+    if (root && !s.details[root]) data.loadDetails(root).catch(() => {});
+  }, [root]);
+  // A root without subcategories is taken at once; one with them shows them next.
+  const pickRoot = async c => {
+    haptic();
+    if (!allowSub) return onPick(c.id);
+    if (!state.details[c.id]) await data.loadDetails(c.id).catch(() => {});
+    if ((state.details[c.id]?.subcategories || []).length) setRoot(c.id);
+    else onPick(c.id);
+  };
+  const row = (id, emoji, name) => html`<button type="button" class="picker-row" onClick=${() => { haptic(); onPick(id); }}>
+    <span class="pr-icon">${emoji}</span>
+    <span class="pr-text"><span class="pr-name">${name}</span></span>
+  </button>`;
+  if (rootCat) {
+    return html`<${Sheet} title=${`${rootCat.emoji} ${rootCat.name}`}>
+      <div class="picker-list">
+        ${row(root, "📁", t("form.noSubcategory"))}
+        ${subs.map(x => row(x.id, x.emoji || "•", x.name))}
+      </div>
+    <//>`;
+  }
+  return html`<${Sheet} title=${t("form.category")}>
+    <div class="picker-list">
+      ${cats.map(c => html`<button type="button" class="picker-row" onClick=${() => pickRoot(c)}>
+        <span class="pr-icon">${c.emoji}</span>
+        <span class="pr-text"><span class="pr-name">${c.name}</span></span>
+        <span class="pr-check">${c.id === value ? "✓" : ""}</span>
+      </button>`)}
+    </div>
+  <//>`;
+}
+
+/** The account chosen operations move to; all of them are in its currency. */
+function BulkAccount({ accounts, onPick }) {
+  return html`<${Sheet} title=${t("accounts.account")}>
+    <div class="picker-list">
+      ${accounts.map(a => html`<button type="button" class="picker-row" onClick=${() => { haptic(); onPick(a.id); }}>
+        <span class="pr-icon">${a.emoji}</span>
+        <span class="pr-text"><span class="pr-name">${a.name}${a.owner_name ? ` · ${a.owner_name}` : ""}</span></span>
+        <span class=${"pr-balance" + (a.balance < 0 ? " neg" : "")}>${money(a.balance, a.currency)}</span>
+      </button>`)}
+    </div>
+  <//>`;
+}
+
+/** The new day for chosen operations. */
+function BulkDate({ date, onPick }) {
+  const [value, setValue] = useState(date);
+  return html`<${Sheet} title=${t("form.date")}>
+    <div class="form">
+      <${DateField} value=${value} onChange=${setValue} />
+      <button type="button" class="btn btn-primary" disabled=${!value} onClick=${() => onPick(value)}>${t("common.save")}</button>
+    </div>
+  <//>`;
+}
+
+const SHEETS = {
+  myCurrencies: MyCurrencies, budgetRates: BudgetRates, quickAdd: QuickAdd, editOperation: EditOperation,
+  pickCategory: PickCategory, bulkAccount: BulkAccount, bulkDate: BulkDate,
+  categoryEditor: CategoryEditor, users: Users, sessions: Sessions, donate: Donate, password: PasswordSheet,
+  ...TOOL_SHEETS, ...ACCOUNT_SHEETS,
+};
 
 export function SheetHost() {
   const sheet = useStore().sheet;

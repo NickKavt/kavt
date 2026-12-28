@@ -243,6 +243,20 @@ select.field { appearance: none; -webkit-appearance: none; }
 .op-withdrawal { color: var(--text-2); }
 .op-amounts { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
 .op-conv { font-size: 12px; color: var(--muted); }
+/* Several operations selected: a tick on each row and a bar of common changes at the bottom */
+.section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 18px 4px 8px; }
+.section-head .section-title { margin: 0; }
+.section-actions { display: flex; align-items: center; gap: 6px; }
+.section-actions .muted { margin: 0; }
+.op-check { flex: none; display: flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; border: 1.5px solid var(--line-strong); color: #fff; font-size: 13px; font-weight: 700; }
+.op.selected { background: var(--accent-soft); }
+.op.selected .op-check { background: var(--accent); border-color: var(--accent); }
+.bulk-bar { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--tabbar-h) + 12px + env(safe-area-inset-bottom)); z-index: 34; display: flex; gap: 8px; width: calc(100% - 24px); max-width: 496px; padding: 8px; border-radius: 18px;
+  background: rgba(22, 22, 30, 0.96); border: 1px solid var(--line-strong); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
+.bulk-bar .btn { flex: 1; min-width: 0; min-height: 42px; padding: 0 8px; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bulk-gap { height: 84px; }
+/* The category screen has no tab bar at the bottom: the bar sits right above the edge. */
+.screen:not(.with-tabs) .bulk-bar { bottom: calc(12px + env(safe-area-inset-bottom)); }
 
 /* Reports */
 .in-main { display: flex; flex-direction: column; gap: 6px; }
@@ -386,6 +400,7 @@ select.field { appearance: none; -webkit-appearance: none; }
 
   .fab { right: max(32px, calc((100vw - var(--side-w) - var(--wide-w)) / 2 + 32px)); bottom: 32px; }
   .toast { left: calc(50% + var(--side-w) / 2); bottom: 32px; }
+  .bulk-bar { left: calc(50% + var(--side-w) / 2); bottom: 24px; }
 
   .sheet-backdrop { align-items: center; padding: 24px; }
   .sheet { max-width: 480px; max-height: min(720px, 88vh); border-radius: 20px; padding: 18px 20px 20px;

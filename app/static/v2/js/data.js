@@ -82,6 +82,8 @@ export const updateAccountTransfer = (id, t) => api(`/api/accounts/transfers/${i
 export const deleteAccountTransfer = id => api(`/api/accounts/transfers/${id}`, { method: "DELETE" });
 
 export const updateOperation = (id, patch) => api(`/api/transactions/${id}`, { method: "PATCH", body: patch });
+/** Changes several operations at once: their category, account or day. */
+export const bulkUpdateOperations = (ids, patch) => api("/api/transactions/bulk", { method: "POST", body: { ids, ...patch } });
 export const deleteOperation = id => api(`/api/transactions/${id}`, { method: "DELETE" });
 
 export const createCategory = c => api("/api/categories", { method: "POST", body: { ...c, type: "expense" } });

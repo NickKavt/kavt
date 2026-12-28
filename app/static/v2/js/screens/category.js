@@ -3,14 +3,14 @@
 import { html, useEffect, useState } from "../../vendor/preact-htm.js";
 import { t, errorText, locale } from "../i18n.js";
 import { money, usedCurrencies, ymd, parseYmd, today, sameMonth, dayTitle, weekday, monthStart } from "../format.js";
-import { useStore, openSheet, toast, state } from "../store.js";
-import { loadDetails, addOperation, refresh, createRecurring } from "../data.js";
+import { useStore, openSheet, closeSheet, toast, state } from "../store.js";
+import { loadDetails, addOperation, refresh, createRecurring, bulkUpdateOperations } from "../data.js";
 import { evalAmount } from "../calc.js";
 import { haptic, tell, tg } from "../tg.js";
 import { back } from "../router.js";
 import { MoneyField, DateCell, Seg, Empty, ListSelect, lastCurrency, rememberCurrency, keepFocus } from "../ui.js";
 import { MonthBar, limitState } from "./home.js";
-import { AccountPicker, everydayAccounts, defaultAccount, rememberAccount, accountLabel, BeforeStart } from "./accounts.js";
+import { AccountPicker, activeAccounts, everydayAccounts, defaultAccount, rememberAccount, accountLabel, BeforeStart } from "./accounts.js";
 
 /** Marks the savings starting balance; the server leaves it out of month balances. */
 export const INITIAL_NOTE = "Первоначальная сумма";
@@ -162,9 +162,10 @@ export function converted(op) {
   return op.rate && op.rate_to && op.rate_to !== op.currency ? money(op.amount * op.rate, op.rate_to) : "";
 }
 
-export function OperationList({ ops, onOpen, showCategory, fallbackTitle = "" }) {
+export function OperationList({ ops, onOpen, showCategory, fallbackTitle = "", selection, onToggle }) {
   const accounts = useStore().home?.accounts || [];
   if (!ops.length) return html`<${Empty}>${t("cat.noOperations")}<//>`;
+  const picking = selection != null;
   // Which account paid is worth showing only when there is more than one.
   const accountOf = op => (accounts.length > 1 ? accounts.find(a => a.id === op.account_id) : null);
   const days = new Map();
@@ -187,19 +188,93 @@ export function OperationList({ ops, onOpen, showCategory, fallbackTitle = "" })
           const kindLabel = op.pair_id ? (taken ? t("transfer.out") : t("transfer.in")) : taken ? t("savings.withdrawal") : "";
           const title = initial ? t("savings.start") : where || op.note || kindLabel || fallbackTitle;
           const note = initial ? "" : [kindLabel !== title && kindLabel, op.note !== title && op.note].filter(Boolean).join(" · ");
-          return html`<button type="button" class="op" onClick=${() => onOpen?.(op)}>
+          const checked = picking && selection.has(op.id);
+          return html`<button type="button" class=${
+            "op" + (picking ? " op-pick" : "") + (checked ? " selected" : "")
+          } aria-pressed=${picking ? String(checked) : undefined}
+            onClick=${() => (picking ? onToggle?.(op) : onOpen?.(op))}>
+          ${picking && html`<span class="op-check">${checked ? "✓" : ""}</span>`}
           <span class="op-main">
             <span class="op-title">${title}</span>
             ${note && html`<span class="op-note">${note}</span>`}
             ${(op.actor_name || accountOf(op)) && html`<span class="op-who">${[accountOf(op) && accountLabel(accountOf(op)), op.actor_name].filter(Boolean).join(" · ")}</span>`}
           </span>
           <span class="op-amounts">
-            <span class=${"op-amount op-" + (taken ? "withdrawal" : op.type)}>${op.type === "expense" || taken ? "−" : "+"}${money(op.amount, op.currency)}</span>
+            <span class=${
+              "op-amount op-" + (taken ? "withdrawal" : op.type)
+            }>${op.type === "expense" || taken ? "−" : "+"}${money(op.amount, op.currency)}</span>
             ${converted(op) && html`<span class="op-conv">≈ ${converted(op)}</span>`}
           </span>
         </button>`;
         })}`;
     })}
+  </div>`;
+}
+
+/** Whether the selected operations are plain expenses or incomes: only those change in bulk. */
+const plainOp = op => (op.type === "expense" || op.type === "income") && !op.source;
+
+/**
+ * The operations list with selection: pick several and change their category, account or
+ * day together. Used on the category screen, in the reports and in the search.
+ */
+export function OpsSection({ ops, showCategory, onOpen, fallbackTitle = "" }) {
+  const s = useStore();
+  const [sel, setSel] = useState(null);
+  const picking = sel != null;
+  const chosen = picking ? ops.filter(o => sel.has(o.id)) : [];
+  const plain = chosen.length > 0 && chosen.every(plainOp);
+  const type = plain && chosen.every(o => o.type === chosen[0].type) ? chosen[0].type : null;
+  const currency = plain && chosen.every(o => o.currency === chosen[0].currency) ? chosen[0].currency : null;
+  const accounts = currency ? activeAccounts(s).filter(a => a.currency === currency) : [];
+  const toggle = op => setSel(prev => {
+    const next = new Set(prev);
+    if (next.has(op.id)) next.delete(op.id);
+    else next.add(op.id);
+    return next;
+  });
+  const apply = async patch => {
+    try {
+      const res = await bulkUpdateOperations(chosen.map(o => o.id), patch);
+      haptic("success");
+      setSel(null);
+      closeSheet();
+      toast(t("bulk.done", { n: res.updated }) + (res.skipped > 0 ? ` · ${t("bulk.skipped", { n: res.skipped })}` : ""));
+      await refresh();
+    } catch (e) {
+      haptic("error");
+      toast(errorText(e), "error");
+    }
+  };
+  return html`<div>
+    <div class="section-head">
+      <div class="section-title">${t("cat.operations", { n: ops.length })}</div>
+      ${!picking && ops.length > 0 && html`<button type="button" class="chip" onClick=${() => { haptic(); setSel(new Set()); }}>${t("bulk.select")}</button>`}
+      ${picking && html`<div class="section-actions">
+        <span class="muted small">${t("bulk.chosen", { n: sel.size })}</span>
+        <button type="button" class="chip" onClick=${() => { haptic(); setSel(new Set(ops.map(o => o.id))); }}>${t("bulk.all")}</button>
+        <button type="button" class="chip" onClick=${() => { haptic(); setSel(null); }}>${t("bulk.cancel")}</button>
+      </div>`}
+    </div>
+    <${OperationList} ops=${ops} showCategory=${showCategory} fallbackTitle=${fallbackTitle} onOpen=${onOpen}
+      selection=${sel} onToggle=${toggle} />
+    ${picking && html`<div class="bulk-bar">
+      <button type="button" class="btn btn-primary btn-small" disabled=${!sel.size} onClick=${() => {
+        if (!type) return tell(t("bulk.noMove"));
+        openSheet("pickCategory", { type, allowSub: true, onPick: id => apply({ category_id: id }) });
+      }}>📁 ${t("form.category")}</button>
+      <button type="button" class="btn btn-small" disabled=${!sel.size} onClick=${() => {
+        if (!currency) return tell(t("bulk.noAccount"));
+        if (!accounts.length) return tell(t("bulk.noAccounts"));
+        openSheet("bulkAccount", { accounts, onPick: id => apply({ account_id: id }) });
+      }}>💳 ${t("accounts.account")}</button>
+      <button type="button" class="btn btn-small" disabled=${!sel.size} onClick=${() => {
+        if (!plain) return tell(t("bulk.noDate"));
+        const same = chosen.every(o => o.transaction_date === chosen[0].transaction_date);
+        openSheet("bulkDate", { date: same ? chosen[0].transaction_date : ymd(today()), onPick: d => apply({ transaction_date: d }) });
+      }}>📅 ${t("form.date")}</button>
+    </div>
+    ${picking && html`<div class="bulk-gap"></div>`}`}
   </div>`;
 }
 
@@ -257,7 +332,6 @@ export function Category({ id }) {
     ${category.type === "expense" && html`<${LimitCard} category=${category} month=${s.month} />`}
     <${AddForm} category=${category} details=${details} />
     ${opsCurrencies.map(c => html`<${Breakdown} details=${details} currency=${c} />`)}
-    <div class="section-title">${t("cat.operations", { n: ops.length })}</div>
-    <${OperationList} ops=${ops} fallbackTitle=${details.name} onOpen=${op => openSheet("editOperation", { op, categoryId: id })} />
+    <${OpsSection} ops=${ops} fallbackTitle=${details.name} onOpen=${op => openSheet("editOperation", { op, categoryId: id })} />
   </div>`;
 }

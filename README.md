@@ -13,7 +13,7 @@ A self-hosted family budget. Install it with Docker, open it in a browser and ad
 
 <p align="center"><img src="docs/screenshots/add-expense.gif" width="260" alt="Adding an expense in a few taps"></p>
 
-- Expenses and income by category and subcategory, in several currencies. Any operation can be changed or deleted later, from its category, its account or a report.
+- Expenses and income by category and subcategory, in several currencies. Any operation can be changed or deleted later, from its category, its account or a report. An operation moves to another category of its type, and several can be selected in a category, a report or the search to get a new category, account or day at once.
 - Accounts: cards and cash, each in its own currency, shared or someone's own, with a starting balance. Transfers between accounts, also between currencies at that day's rate.
 - Monthly limits on expense categories: the home screen shows how much of each limit is spent, turning yellow near it and red past it, and the category shows what is left and how much a day until the month ends. Spending in other currencies counts at today's rate.
 - A forecast for the end of the month: the money now, plus the recurring operations still to come, minus the usual daily spending of the last 90 days (without big one-off expenses). A limit that this pace would pass is flagged early.

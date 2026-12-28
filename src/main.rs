@@ -971,8 +971,8 @@ struct TransactionUpdate {
     account_id: Option<i64>,
 }
 
-/// Changes an operation of the budget. It can move between a category and its own
-/// subcategories, not to another category, so its type always fits where it is.
+/// Changes an operation of the budget. An operation moves to a category of the same type
+/// (an expense to an expense, an income to an income); a transfer or interest stays put.
 async fn update_transaction(
     State(state): AppRef,
     headers: HeaderMap,
@@ -980,25 +980,30 @@ async fn update_transaction(
     Json(u): Json<TransactionUpdate>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let me = user(&state, &headers).await?;
-    let row: Option<(f64, String, i64)> = sqlx::query_as(
-        "SELECT t.amount, t.currency, COALESCE(c.parent_id, c.id)
+    let row: Option<(f64, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT t.amount, t.currency, t.type, t.source
          FROM transactions t JOIN categories c ON c.id = t.category_id
          WHERE t.id = $1 AND c.budget_id = $2",
     )
     .bind(id).bind(me.budget_owner_id)
     .fetch_optional(&state.db)
     .await?;
-    let Some((amount, currency, root)) = row else { return Err(ApiError::status(404, "Операция не найдена")) };
+    let Some((amount, currency, kind, source)) = row else { return Err(ApiError::status(404, "Операция не найдена")) };
     check_amount(u.amount.unwrap_or(amount), u.currency.as_deref().unwrap_or(&currency))?;
     let changes_rate = u.currency.is_some() || u.transaction_date.is_some();
     check_account_for(&state, me.budget_owner_id, u.account_id, u.currency.as_deref().unwrap_or(&currency)).await?;
     if let Some(target) = u.category_id {
-        let fits: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM categories WHERE id = $1 AND budget_id = $2 AND (id = $3 OR parent_id = $3))")
-            .bind(target).bind(me.budget_owner_id).bind(root)
-            .fetch_one(&state.db)
+        let movable = matches!(kind.as_str(), "expense" | "income") && source.is_none();
+        let target_kind: Option<String> = sqlx::query_scalar("SELECT type FROM categories WHERE id = $1 AND budget_id = $2")
+            .bind(target).bind(me.budget_owner_id)
+            .fetch_optional(&state.db)
             .await?;
-        if !fits {
-            return Err(ApiError::status(404, "Подкатегория не найдена"));
+        let Some(target_kind) = target_kind else { return Err(ApiError::status(404, "Категория не найдена")) };
+        if !movable {
+            return Err(ApiError::status(400, "Эту операцию нельзя перенести в другую категорию"));
+        }
+        if target_kind != kind {
+            return Err(ApiError::status(400, "Категория другого типа"));
         }
     }
     sqlx::query(
@@ -1060,6 +1065,96 @@ async fn delete_transaction(State(state): AppRef, headers: HeaderMap, Path(id): 
         return Err(ApiError::status(404, "Операция не найдена"));
     }
     Ok(ok())
+}
+
+/// Most operations one bulk change takes.
+const BULK_MAX: usize = 500;
+
+#[derive(Deserialize)]
+struct TransactionBulk {
+    ids: Vec<i64>,
+    #[serde(default)]
+    category_id: Option<i64>,
+    #[serde(default)]
+    account_id: Option<i64>,
+    #[serde(default)]
+    transaction_date: Option<NaiveDate>,
+}
+
+/// Changes many operations at once: moves them to a category of their type, to another
+/// account or to another day. Operations that don't fit (another budget, another type,
+/// another currency) stay as they are and are counted as skipped.
+async fn bulk_update_transactions(State(state): AppRef, headers: HeaderMap, Json(u): Json<TransactionBulk>) -> ApiResult<Json<serde_json::Value>> {
+    let me = user(&state, &headers).await?;
+    let budget = me.budget_owner_id;
+    if u.category_id.is_none() && u.account_id.is_none() && u.transaction_date.is_none() {
+        return Err(ApiError::status(400, "Нечего менять"));
+    }
+    let mut ids = u.ids;
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() {
+        return Err(ApiError::status(400, "Не выбрано ни одной операции"));
+    }
+    if ids.len() > BULK_MAX {
+        return Err(ApiError::status(400, "Слишком много операций за раз"));
+    }
+    let target_kind: Option<String> = match u.category_id {
+        Some(id) => {
+            let kind: Option<String> = sqlx::query_scalar("SELECT type FROM categories WHERE id = $1 AND budget_id = $2")
+                .bind(id).bind(budget)
+                .fetch_optional(&state.db)
+                .await?;
+            match kind {
+                None => return Err(ApiError::status(404, "Категория не найдена")),
+                Some(kind) if !matches!(kind.as_str(), "expense" | "income") => return Err(ApiError::status(400, "Категория другого типа")),
+                Some(kind) => Some(kind),
+            }
+        }
+        None => None,
+    };
+    let account_currency: Option<String> = match u.account_id {
+        Some(id) => match accounts::currency_of(&state.db, budget, id).await? {
+            None => return Err(ApiError::status(404, "Счёт не найден")),
+            Some(c) => Some(c),
+        },
+        None => None,
+    };
+    // Only plain expenses and incomes change: transfers live on their accounts, interest is
+    // counted by the server.
+    let rows: Vec<(i64, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT t.id, t.type, t.currency, t.source
+         FROM transactions t JOIN categories c ON c.id = t.category_id
+         WHERE t.id = ANY($1) AND c.budget_id = $2",
+    )
+    .bind(&ids).bind(budget)
+    .fetch_all(&state.db)
+    .await?;
+    let eligible: Vec<i64> = rows
+        .iter()
+        .filter(|(_, kind, _, source)| matches!(kind.as_str(), "expense" | "income") && source.is_none())
+        .filter(|(_, kind, _, _)| target_kind.is_none() || target_kind.as_deref() == Some(kind.as_str()))
+        .filter(|(_, _, currency, _)| account_currency.is_none() || account_currency.as_deref() == Some(currency.as_str()))
+        .map(|(id, _, _, _)| *id)
+        .collect();
+    let date = u.transaction_date.map(|d| d.to_string());
+    let done = sqlx::query(
+        "UPDATE transactions SET
+            category_id = COALESCE($2, category_id),
+            account_id = COALESCE($3, account_id),
+            transaction_date = COALESCE($4, transaction_date)
+         WHERE id = ANY($1)",
+    )
+    .bind(&eligible).bind(u.category_id).bind(u.account_id).bind(&date)
+    .execute(&state.db)
+    .await?;
+    if date.is_some() {
+        for id in &eligible {
+            rates::forget(&state.db, *id).await?;
+        }
+        lookup_rates(&state);
+    }
+    Ok(Json(json!({ "updated": done.rows_affected(), "skipped": ids.len() - eligible.len() })))
 }
 
 // ---------------------------------------------------------------------------
@@ -1385,6 +1480,7 @@ fn app(state: Arc<AppState>) -> Router {
         .route("/api/categories/{category_id}/expenses", post(create_expense))
         .route("/api/income", post(create_income))
         .route("/api/savings", post(savings_gone))
+        .route("/api/transactions/bulk", post(bulk_update_transactions))
         .route("/api/transactions/{transaction_id}", delete(delete_transaction).patch(update_transaction))
         .route("/api/savings/withdraw", post(savings_gone))
         .route("/api/savings/transfer", post(savings_gone))
